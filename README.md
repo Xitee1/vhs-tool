@@ -23,7 +23,7 @@ step from RF capture to a publish-ready upload folder.
     falls back to PATH)
   - `audio`: ffmpeg, hifi-decode (default: `./tools/vhs-decode/.venv/bin/hifi-decode`,
     falls back to PATH), vhs-decode-aaa AppImage
-  - `export`: ffmpeg, ffprobe, tbc-video-export AppImage, tbc-tools AppImage
+  - `export`: ffmpeg, ffprobe, tbc-tools AppImage (v3.3.4, includes tbc-video-export)
   - `encode`: ffmpeg, ffprobe, mkvmerge, x265, optionally vspipe/vspreview
     (VapourSynth) and mediainfo
   - `process-teletext`: teletext ([vhs-teletext](https://github.com/ali1234/vhs-teletext),
@@ -52,7 +52,7 @@ update (e.g. `No module named 'jinja2'`), re-resolve them with:
 uv tool upgrade vhs-tool
 ```
 
-> The default paths for the tbc-* AppImages and output directories
+> The default paths for the tbc-tools AppImage and output directories
 > (`./export`, `./final`) are relative — run `vhs-tool` from the
 > repository root.
 
