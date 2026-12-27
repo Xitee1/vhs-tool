@@ -1,9 +1,9 @@
 import argparse
-import os
+from pathlib import Path
 
 import pytest
 
-from vhs_tool.commands.export import needs_compat_shim, parse_only, write_compat_shim
+from vhs_tool.commands.export import parse_only, video_export_cmd
 
 
 def test_single_part():
@@ -30,31 +30,32 @@ def test_empty_value_rejected():
         parse_only(",")
 
 
-# -- tbc-tools compat shim ------------------------------------------------------
+# -- tbc-video-export command ---------------------------------------------------
 
 
-def test_needs_compat_shim_new_build():
-    # Only new builds answer to the new tool name
-    assert needs_compat_shim("tbc-export-metadata ld-decode-tools - Branch: nix / Commit: abc\n")
-
-
-def test_needs_compat_shim_old_build():
-    # Old builds fall back to ld-analyse for unknown tool names
-    assert not needs_compat_shim(
-        "Debug: Version - Git branch: vhs_decode\nld-analyse Branch: vhs_decode\n"
+def _cmd(process_vbi: bool) -> list[str]:
+    cmd = video_export_cmd(
+        Path("tbc-tools.AppImage"), Path("cfg.json"), Path("tape-video.tbc"), "out", process_vbi
     )
+    return [str(c) for c in cmd]
 
 
-def test_needs_compat_shim_failed_probe():
-    assert not needs_compat_shim("")
+def test_video_export_cmd():
+    assert _cmd(process_vbi=False) == [
+        "tbc-tools.AppImage",
+        "tbc-video-export",
+        "--config-file",
+        "cfg.json",
+        "--no-overcorrect",
+        "--export-metadata",
+        "--profile",
+        "ffv1",
+        "tape-video.tbc",
+        "out",
+    ]
 
 
-def test_write_compat_shim(tmp_path):
-    appimage = tmp_path / "tbc-tools-x86_64.AppImage"
-    appimage.touch()
-    shim = write_compat_shim(appimage, tmp_path)
-    assert shim.is_file()
-    assert os.access(shim, os.X_OK)
-    content = shim.read_text()
-    assert str(appimage.resolve()) in content
-    assert 'tool="tbc-export-metadata"' in content
+def test_video_export_cmd_process_vbi():
+    cmd = _cmd(process_vbi=True)
+    assert "--process-vbi" in cmd
+    assert [c for c in cmd if c != "--process-vbi"] == _cmd(process_vbi=False)

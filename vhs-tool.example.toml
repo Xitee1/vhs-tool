@@ -22,7 +22,6 @@
 #vhs_decode = "./tools/vhs-decode/.venv/bin/vhs-decode"
 #hifi_decode = "./tools/vhs-decode/.venv/bin/hifi-decode"
 #aaa = "./tools/vhs-decode-aaa-1.0.2-x86_64.appimage"
-#tbc_video_export = "./tools/tbc-video-export.AppImage"
 #tbc_tools = "./tools/tbc-tools/tbc-tools-x86_64.AppImage"
 #tbc_export_config = "./tools/tbc-video-export.json"
 # ali1234/vhs-teletext — used by `vhs-tool process-teletext`

@@ -45,7 +45,6 @@ class Binaries:
     vhs_decode: str = "./tools/vhs-decode/.venv/bin/vhs-decode"
     hifi_decode: str = "./tools/vhs-decode/.venv/bin/hifi-decode"
     aaa: str = "./tools/vhs-decode-aaa-1.0.2-x86_64.appimage"
-    tbc_video_export: str = "./tools/tbc-video-export.AppImage"
     tbc_tools: str = "./tools/tbc-tools/tbc-tools-x86_64.AppImage"
     tbc_export_config: str = "./tools/tbc-video-export.json"
     teletext: str = "./tools/vhs-decode/.venv/bin/teletext"  # ali1234/vhs-teletext
