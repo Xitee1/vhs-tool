@@ -3,7 +3,8 @@ from pathlib import Path
 
 import pytest
 
-from vhs_tool.commands.export import parse_only, video_export_cmd
+import vhs_tool.commands.export as export
+from vhs_tool.commands.export import export_flac, parse_only, video_export_cmd
 
 
 def test_single_part():
@@ -28,6 +29,31 @@ def test_invalid_part_rejected():
 def test_empty_value_rejected():
     with pytest.raises(argparse.ArgumentTypeError, match="at least one"):
         parse_only(",")
+
+
+# -- Lossless audio ------------------------------------------------------------
+
+
+def test_export_flac_copies_the_file(tmp_path, monkeypatch):
+    monkeypatch.setattr(export, "run", lambda cmd: pytest.fail("must not transcode"))
+    src, dst = tmp_path / "X-hifi.aligned.flac", tmp_path / "X.hifi.flac"
+    src.write_bytes(b"flac")
+
+    export_flac(src, str(dst), False, "HiFi")
+
+    assert dst.read_bytes() == b"flac"
+    assert src.is_file()
+
+
+def test_export_flac_force_mono_downmixes(tmp_path, monkeypatch):
+    commands = []
+    monkeypatch.setattr(export, "run", commands.append)
+    monkeypatch.setattr(export, "audio_channels", lambda file: 2)
+
+    export_flac(tmp_path / "X-hifi.aligned.flac", "X.hifi.flac", True, "HiFi")
+
+    assert "pan=1c|c0=0.5*c0+0.5*c1" in commands[0]
+    assert commands[0][-1] == "X.hifi.flac"
 
 
 # -- tbc-video-export command ---------------------------------------------------

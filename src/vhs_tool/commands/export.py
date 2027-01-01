@@ -7,12 +7,16 @@ Output files:
   {output}.hifi.opus    HiFi Opus audio (skipped with a warning if no HiFi source exists)
   {output}.linear.opus  Linear Opus audio
 
+With --lossless-audio the audio becomes {output}.hifi.flac and
+{output}.linear.flac, unchanged copies of the aligned FLAC files.
+
 Run this first, then `vhs-tool encode` for postprocessing and final encoding.
 """
 
 from __future__ import annotations
 
 import argparse
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -83,6 +87,12 @@ def add_parser(subparsers) -> None:
         "--force-mono",
         action="store_true",
         help="Force mono downmix (pan L+R) regardless of detection",
+    )
+    parser.add_argument(
+        "--lossless-audio",
+        action="store_true",
+        help="Export the audio as FLAC instead of Opus, with unchanged channels "
+        "(unless --force-mono is given)",
     )
     parser.add_argument(
         "--process-vbi",
@@ -173,6 +183,19 @@ def transcode_opus(
     run(cmd)
 
 
+def export_flac(src: Path, dst: str, force_mono: bool, label: str) -> None:
+    """Export the aligned FLAC as it is, or downmixed to mono."""
+    downmix = force_mono and audio_channels(src) > 1
+    print(f"  {label}: FLAC {'mono' if downmix else 'unchanged'} → {dst}")
+    if downmix:
+        run(
+            ["ffmpeg", "-hide_banner", "-loglevel", "warning", "-y", "-i", src,
+             "-af", "pan=1c|c0=0.5*c0+0.5*c1", "-c:a", "flac", "-sample_fmt", "s32", dst]
+        )  # fmt: skip
+    else:
+        shutil.copy(src, dst)
+
+
 # -- Video export --------------------------------------------------------------
 
 
@@ -253,26 +276,31 @@ def cmd_export(args: argparse.Namespace) -> int:
     print(f"Language:   {args.lang}")
     print("=" * 60)
 
-    # Mono/Stereo detection
-    print("\nDetecting channel layout...")
+    # Mono/Stereo detection (lossless audio keeps its channels)
     linear_mode = hifi_mode = "mono"
-    if args.force_mono:
-        print("  Forced mono downmix (--force-mono)")
-    else:
-        if should_run("linear"):
-            linear_mode = detect_channels(linear_flac, "Linear")
-        if should_run("hifi") and has_hifi:
-            hifi_mode = detect_channels(hifi_flac, "HiFi")
+    if not args.lossless_audio:
+        print("\nDetecting channel layout...")
+        if args.force_mono:
+            print("  Forced mono downmix (--force-mono)")
+        else:
+            if should_run("linear"):
+                linear_mode = detect_channels(linear_flac, "Linear")
+            if should_run("hifi") and has_hifi:
+                hifi_mode = detect_channels(hifi_flac, "HiFi")
 
-    # Transcode audio to Opus
-    linear_opus = f"{output}.linear.opus"
-    hifi_opus = f"{output}.hifi.opus"
+    # Export audio as FLAC or transcode it to Opus
+    audio_ext = "flac" if args.lossless_audio else "opus"
+    linear_out = f"{output}.linear.{audio_ext}"
+    hifi_out = f"{output}.hifi.{audio_ext}"
 
-    if should_run("linear"):
+    if should_run("linear") and args.lossless_audio:
+        print("\nExporting Linear audio...")
+        export_flac(linear_flac, linear_out, args.force_mono, "Linear")
+    elif should_run("linear"):
         print("\nTranscoding Linear audio...")
         transcode_opus(
             linear_flac,
-            linear_opus,
+            linear_out,
             linear_mode,
             LINEAR_BITRATE_STEREO,
             LINEAR_BITRATE_MONO,
@@ -283,10 +311,13 @@ def cmd_export(args: argparse.Namespace) -> int:
 
     if not should_run("hifi"):
         print("\nSkipping HiFi audio")
+    elif has_hifi and args.lossless_audio:
+        print("\nExporting HiFi audio...")
+        export_flac(hifi_flac, hifi_out, args.force_mono, "HiFi")
     elif has_hifi:
         print("\nTranscoding HiFi audio...")
         transcode_opus(
-            hifi_flac, hifi_opus, hifi_mode, HIFI_BITRATE_STEREO, HIFI_BITRATE_MONO, "HiFi"
+            hifi_flac, hifi_out, hifi_mode, HIFI_BITRATE_STEREO, HIFI_BITRATE_MONO, "HiFi"
         )
     else:
         print(f"\nWARN: HiFi audio not found, skipping HiFi: {hifi_flac}")
@@ -313,8 +344,8 @@ def cmd_export(args: argparse.Namespace) -> int:
     print()
     for label, file in (
         ("Video", ffv1_file),
-        ("Linear", Path(linear_opus)),
-        ("HiFi", Path(hifi_opus)),
+        ("Linear", Path(linear_out)),
+        ("HiFi", Path(hifi_out)),
     ):
         if file.is_file():
             print(f"  {label}: {file} ({human_size(file)})")

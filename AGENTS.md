@@ -39,8 +39,8 @@ src/vhs_tool/
                     path (/stop → EOF → encoders → server); sidecar JSON
         decode.py   video RF FLAC → TBC + JSON (vhs-decode wrapper)
         audio.py    HiFi/Linear RF → decoded + aligned FLAC
-        export.py   TBC + FLAC → FFV1 + Opus
-        encode.py   FFV1 + Opus → [VapourSynth] → x265 → MKV
+        export.py   TBC + FLAC → FFV1 + Opus (or FLAC)
+        encode.py   FFV1 + Opus/FLAC → [VapourSynth] → x265 → MKV
         process_teletext.py  TBC VBI lines → t42 packet stream + HTML
                              (vhs-teletext wrapper; output feeds the IA item's
                              teletext/ folder)
