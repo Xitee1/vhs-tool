@@ -1,4 +1,4 @@
-"""vhs-tool encode — FFV1 + Opus from `vhs-tool export` → [VapourSynth] → x265 → mkvmerge.
+"""vhs-tool encode — FFV1 + Opus/FLAC from `vhs-tool export` → [VapourSynth] → x265 → mkvmerge.
 
 Port of tools/7_encode.sh (Step 2 of the publish pipeline).
 
@@ -184,6 +184,42 @@ def cut_audio_with_mkvmerge(
     shutil.rmtree(tmpdir, ignore_errors=True)
 
 
+def cut_flac(input_file: Path, output_file: Path, keep: list[Segment]) -> None:
+    """Cut FLAC audio to the sample, re-encoding it losslessly.
+
+    mkvmerge can only cut between FLAC frames. Those last about 0.1 s (Opus:
+    0.02 s), so every cut would shift the audio against the video.
+    """
+    trims = "".join(
+        f"[0:a]atrim={seg.start:.6f}:{seg.end:.6f},asetpts=PTS-STARTPTS[a{i}];"
+        for i, seg in enumerate(keep)
+    )
+    inputs = "".join(f"[a{i}]" for i in range(len(keep)))
+    run(
+        ["ffmpeg", "-hide_banner", "-loglevel", "warning", "-y", "-i", input_file,
+         "-filter_complex", f"{trims}{inputs}concat=n={len(keep)}:v=0:a=1",
+         "-c:a", "flac", "-sample_fmt", "s32", output_file]
+    )  # fmt: skip
+
+
+def cut_audio(input_file: Path, track: str, keep: list[Segment], work_dir: Path) -> Path:
+    """Cut one exported audio track without quality loss; returns the cut file."""
+    if input_file.suffix == ".flac":
+        output_file = work_dir / f"{track}.cut.flac"
+        cut_flac(input_file, output_file, keep)
+    else:
+        output_file = work_dir / f"{track}.cut.mkv"
+        cut_audio_with_mkvmerge(input_file, output_file, keep, work_dir)
+    return output_file
+
+
+def find_exported_audio(input_base: str, track: str) -> Path | None:
+    """The audio track `export` wrote last, as Opus or FLAC (None if there is none)."""
+    candidates = (Path(f"{input_base}.{track}.{ext}") for ext in ("opus", "flac"))
+    files = [file for file in candidates if file.is_file()]
+    return max(files, key=lambda file: file.stat().st_mtime, default=None)
+
+
 # =============================================================================
 # Video encoding — producer (vspipe/ffmpeg) piped into x265
 # =============================================================================
@@ -234,7 +270,7 @@ class _CutMarkerAction(argparse.Action):
 def add_parser(subparsers) -> None:
     parser = subparsers.add_parser(
         "encode",
-        help="Postprocess and encode FFV1 + Opus files from `vhs-tool export`",
+        help="Postprocess and encode FFV1 + Opus/FLAC files from `vhs-tool export`",
         description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
@@ -341,18 +377,19 @@ def cmd_encode(args: argparse.Namespace) -> int:
     parsed_chapters = parse_chapters(chapters)
 
     # Discover input files
-    strip = suffix_stripper(".ffv1.mkv", ".hifi.opus", ".linear.opus", ".teletext")
+    strip = suffix_stripper(
+        ".ffv1.mkv", ".hifi.opus", ".linear.opus", ".hifi.flac", ".linear.flac", ".teletext"
+    )
     base = Path(collapse_base_args(args.input_base, strip))
     input_base = str(base.with_name(strip(base.name)))  # a full artifact file name works too
     ffv1_file = Path(f"{input_base}.ffv1.mkv")
-    hifi_opus = Path(f"{input_base}.hifi.opus")
-    linear_opus = Path(f"{input_base}.linear.opus")
+    hifi_file = find_exported_audio(input_base, "hifi")
+    linear_file = find_exported_audio(input_base, "linear")
 
     if not ffv1_file.is_file():
         raise ToolError(f"FFV1 not found: {ffv1_file}")
-    if not linear_opus.is_file():
-        raise ToolError(f"Linear audio not found: {linear_opus}")
-    has_hifi = hifi_opus.is_file()
+    if linear_file is None:
+        raise ToolError(f"Linear audio not found: {input_base}.linear.opus (or .flac)")
 
     # Process cut markers (validate, build segments, env for VPY)
     keep_segments: list[Segment] = []
@@ -432,7 +469,8 @@ def cmd_encode(args: argparse.Namespace) -> int:
         f"VapourSynth:  {f'{vpy_script} (output: {args.vpy_output})' if vpy_script else 'disabled'}"
     )
     print(f"Deinterlace:  {'yes (QTGMC)' if deinterlace else 'no (progressive)'}")
-    print(f"HiFi:         {'yes' if has_hifi else 'no'}")
+    print(f"HiFi:         {'yes' if hifi_file else 'no'}")
+    print(f"Audio:        {', '.join(file.name for file in (hifi_file, linear_file) if file)}")
     if args.test:
         print(f"Test segment: {args.test[0]} + {args.test[1]}")
     if keep_segments:
@@ -446,8 +484,8 @@ def cmd_encode(args: argparse.Namespace) -> int:
         result = _encode(
             args,
             ffv1_file=ffv1_file,
-            linear_opus=linear_opus,
-            hifi_opus=hifi_opus if has_hifi else None,
+            linear_file=linear_file,
+            hifi_file=hifi_file,
             output=output,
             x265_opts=x265_opts,
             vpy_script=vpy_script,
@@ -489,8 +527,8 @@ def _encode(
     args: argparse.Namespace,
     *,
     ffv1_file: Path,
-    linear_opus: Path,
-    hifi_opus: Path | None,
+    linear_file: Path,
+    hifi_file: Path | None,
     output: str,
     x265_opts: list[str],
     vpy_script: Path | None,
@@ -566,16 +604,14 @@ def _encode(
     final_mkv = Path(f"{output}.mkv")
     lang = args.lang
 
-    # Cut audio (stream-copy) if cuts are active
-    linear_audio: Path = linear_opus
-    hifi_audio: Path | None = hifi_opus
+    # Cut audio (without quality loss) if cuts are active
+    linear_audio: Path = linear_file
+    hifi_audio: Path | None = hifi_file
     if keep_segments:
-        print(f"  Cutting audio with mkvmerge (stream copy, {len(keep_segments)} segment(s))...")
-        linear_audio = work_dir / "linear.cut.mkv"
-        cut_audio_with_mkvmerge(linear_opus, linear_audio, keep_segments, work_dir)
-        if hifi_opus:
-            hifi_audio = work_dir / "hifi.cut.mkv"
-            cut_audio_with_mkvmerge(hifi_opus, hifi_audio, keep_segments, work_dir)
+        print(f"  Cutting audio ({len(keep_segments)} segment(s))...")
+        linear_audio = cut_audio(linear_file, "linear", keep_segments, work_dir)
+        if hifi_file:
+            hifi_audio = cut_audio(hifi_file, "hifi", keep_segments, work_dir)
 
     mkvmerge_cmd: list = ["-o", final_mkv]
 

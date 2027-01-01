@@ -7,8 +7,8 @@ step from RF capture to a publish-ready upload folder.
 | ---------------------- | ---------------------------------------------------- |
 | `vhs-tool decode`      | Video RF FLAC → TBC + JSON (vhs-decode wrapper)      |
 | `vhs-tool audio`       | HiFi/Linear RF → decoded + aligned FLAC (48 kHz)     |
-| `vhs-tool export`      | TBC + aligned FLAC → lossless FFV1 + Opus audio      |
-| `vhs-tool encode`      | FFV1 + Opus → [VapourSynth] → x265 → final MKV       |
+| `vhs-tool export`      | TBC + aligned FLAC → lossless FFV1 + Opus/FLAC audio |
+| `vhs-tool encode`      | FFV1 + Opus/FLAC → [VapourSynth] → x265 → final MKV  |
 | `vhs-tool process-teletext` | TBC VBI lines → teletext packet stream (t42) + HTML |
 | `vhs-tool upload`      | Final MKV → Internet Archive / YouTube upload folder |
 | `vhs-tool rf-compress` | Raw RF captures → FLAC, MD5-verified (lossless)      |
@@ -177,7 +177,14 @@ vhs-tool export ./decoded/VHS_PAL_Tape__Name-2026-05-03_18_14_58_02_00
 # Only re-export specific parts (comma-separated):
 vhs-tool export --only video ./decoded/<name>
 vhs-tool export --only linear,video ./decoded/<name>
+
+# Lossless audio (FLAC) instead of Opus:
+vhs-tool export --lossless-audio ./decoded/<name>
+# → export/<name>.{ffv1.mkv,linear.flac,hifi.flac}
 ```
+
+`--lossless-audio` copies the aligned FLAC files unchanged. `encode` uses
+whichever version of a track was exported last.
 
 ### Encode (step 4)
 

@@ -1,9 +1,14 @@
+import os
+
 import pytest
 
+import vhs_tool.commands.encode as encode
 from vhs_tool.commands.encode import (
     Segment,
     adjust_chapter_ts,
     build_cut_segments,
+    cut_audio,
+    find_exported_audio,
     parse_chapters,
 )
 from vhs_tool.common import ToolError
@@ -79,3 +84,45 @@ def test_parse_chapters_missing_title_rejected():
 def test_parse_chapters_invalid_timestamp_rejected():
     with pytest.raises(ToolError):
         parse_chapters(["2:14 Main"])
+
+
+def test_find_exported_audio_takes_the_latest(tmp_path):
+    base = str(tmp_path / "X")
+    assert find_exported_audio(base, "linear") is None
+
+    opus, flac = tmp_path / "X.linear.opus", tmp_path / "X.linear.flac"
+    opus.touch()
+    assert find_exported_audio(base, "linear") == opus
+    flac.touch()
+    os.utime(opus, (1000, 1000))
+    os.utime(flac, (2000, 2000))
+    assert find_exported_audio(base, "linear") == flac
+    os.utime(opus, (3000, 3000))
+    assert find_exported_audio(base, "linear") == opus
+
+
+def test_cut_audio_cuts_flac_to_the_sample(tmp_path, monkeypatch):
+    commands = []
+    monkeypatch.setattr(encode, "run", commands.append)
+    keep = [Segment(0.0, 60.0), Segment(90.5, 120.0)]
+
+    out = cut_audio(tmp_path / "X.hifi.flac", "hifi", keep, tmp_path)
+
+    assert out == tmp_path / "hifi.cut.flac"
+    cmd = commands[0]
+    assert cmd[cmd.index("-filter_complex") + 1] == (
+        "[0:a]atrim=0.000000:60.000000,asetpts=PTS-STARTPTS[a0];"
+        "[0:a]atrim=90.500000:120.000000,asetpts=PTS-STARTPTS[a1];"
+        "[a0][a1]concat=n=2:v=0:a=1"
+    )
+
+
+def test_cut_audio_keeps_cutting_opus_with_mkvmerge(tmp_path, monkeypatch):
+    calls = []
+    monkeypatch.setattr(encode, "cut_audio_with_mkvmerge", lambda *args: calls.append(args))
+    keep = [Segment(0.0, 60.0)]
+
+    out = cut_audio(tmp_path / "X.hifi.opus", "hifi", keep, tmp_path)
+
+    assert out == tmp_path / "hifi.cut.mkv"
+    assert calls == [(tmp_path / "X.hifi.opus", out, keep, tmp_path)]
