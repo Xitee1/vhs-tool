@@ -22,7 +22,7 @@ step from RF capture to a publish-ready upload folder.
   - `decode`: vhs-decode (default: `./tools/vhs-decode/.venv/bin/vhs-decode`,
     falls back to PATH)
   - `audio`: ffmpeg, hifi-decode (default: `./tools/vhs-decode/.venv/bin/hifi-decode`,
-    falls back to PATH), vhs-decode-aaa AppImage
+    falls back to PATH), flac, vhs-decode-aaa AppImage
   - `export`: ffmpeg, ffprobe, tbc-tools AppImage (v3.3.4, includes tbc-video-export)
   - `encode`: ffmpeg, ffprobe, mkvmerge, x265, optionally vspipe/vspreview
     (VapourSynth) and mediainfo

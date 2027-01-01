@@ -239,6 +239,17 @@ def read_flac_info(file: Path) -> FlacInfo:
     return parse_flac_info(out)
 
 
+def header_count_too_small(file: Path, info: FlacInfo) -> bool:
+    """Whether STREAMINFO states fewer samples than the file must hold.
+
+    FLAC never expands its input, so the file size proves a minimum. A count of
+    0 means "unknown" and is fine: readers then go on until the end of the file.
+    """
+    out = run(["metaflac", "--show-total-samples", file], capture=True).stdout
+    min_samples = file.stat().st_size * 8 // (info.channels * info.bps)
+    return 0 < int(out) < min_samples
+
+
 def parse_level_tag(output: str) -> int | None:
     """Level from `metaflac --show-tag=...` output (``NAME=8``), or None."""
     for line in output.splitlines():
