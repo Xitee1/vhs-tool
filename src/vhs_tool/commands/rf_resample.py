@@ -29,7 +29,15 @@ import subprocess
 import sys
 from pathlib import Path
 
-from ..common import ToolError, check_deps, collapse_base_args, derive_base, log, soxi
+from ..common import (
+    ToolError,
+    check_deps,
+    collapse_base_args,
+    derive_base,
+    find_capture,
+    log,
+    soxi,
+)
 from ..flac import FLAC_LEVEL, RF_BLOCKSIZE, detect_threads, flac_encode_cmd, set_level_tag
 
 # -- Defaults ------------------------------------------------------------------
@@ -161,7 +169,7 @@ def resample_file(
         return None
 
     out_suffix = suffix or default_suffix(bps, target_rate)
-    out = (out_dir or file.parent) / f"{file.name.removesuffix('.flac')}{out_suffix}.flac"
+    out = (out_dir or file.parent) / f"{derive_base(file.name)}-{channel}{out_suffix}.flac"
     out_samples = samples * target_rate // src_rate
 
     log(f"    {src_rate} Hz → {target_rate} Hz ({target_rate / src_rate * 100:.1f}%)")
@@ -304,11 +312,11 @@ def cmd_rf_resample(args: argparse.Namespace) -> int:
         "dry_run": args.dry_run,
     }
     if with_video:
-        resample_file(
-            input_dir / f"{base}-video.flac", video_rate, video_cutoff, "video", **options
-        )
+        video = find_capture(input_dir, base, "video") or input_dir / f"{base}-video.flac"
+        resample_file(video, video_rate, video_cutoff, "video", **options)
     if with_hifi:
-        resample_file(input_dir / f"{base}-hifi.flac", args.hrate, args.hcutoff, "hifi", **options)
+        hifi = find_capture(input_dir, base, "hifi") or input_dir / f"{base}-hifi.flac"
+        resample_file(hifi, args.hrate, args.hcutoff, "hifi", **options)
 
     print(file=sys.stderr)
     log("Done.")

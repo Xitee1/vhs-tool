@@ -282,17 +282,60 @@ def confirm(prompt: str, default: bool = False) -> bool:
 RF_EXTENSIONS = (".flac", ".wav", ".raw", ".ldf", ".lds", ".r8", ".u8", ".r16", ".u16")
 RF_CHANNELS = ("-video", "-hifi", "-linear", "-headswitch")
 
+# The same channels as MISRC GUI names them when its channel tags are set to
+# video, hifi, linear and headswitch, e.g. "VHS_PAL_Tape_010_hifi_8-bit_10msps.flac",
+# "VHS_PAL_Tape_010_linear_stereo_ch1_ch2.wav" or "VHS_PAL_Tape_010_headswitch_audio_ch3.wav".
+_GUI_CHANNEL_RE = re.compile(
+    r"_(video|hifi|linear|headswitch)"
+    r"(?:_\d+-bit(?:_[\d.]+msps)?|_stereo_ch1_ch2|_audio_ch\d)$"
+)
+
+
+def split_capture_name(name: str) -> tuple[str, str]:
+    """Split a capture file name into (<base>, channel); channel is "" if it names none."""
+    for ext in RF_EXTENSIONS:
+        name = name.removesuffix(ext)
+    for channel in RF_CHANNELS:
+        if name.endswith(channel):
+            return name.removesuffix(channel), channel[1:]
+    if match := _GUI_CHANNEL_RE.search(name):
+        return name[: match.start()], match.group(1)
+    return name, ""
+
 
 def derive_base(name: str) -> str:
     """Strip a capture file's format extension and channel suffix to recover <base>.
 
     Any channel/format of a capture set can therefore be passed as the base path.
     """
-    for ext in RF_EXTENSIONS:
-        name = name.removesuffix(ext)
-    for channel in RF_CHANNELS:
-        name = name.removesuffix(channel)
-    return name
+    return split_capture_name(name)[0]
+
+
+def find_capture(
+    directory: Path, base: str, channel: str, extensions: Sequence[str] = ("flac",)
+) -> Path | None:
+    """The file in `directory` holding `channel` of the tape `base`, or None.
+
+    Extensions are tried in the given order. `<base>-<channel>` wins over the
+    MISRC GUI names; several GUI files for one channel are an error.
+    """
+    for ext in extensions:
+        exact = directory / f"{base}-{channel}.{ext}"
+        if exact.is_file():
+            return exact
+        matches = sorted(
+            file
+            for file in directory.glob(f"*.{ext}")
+            if split_capture_name(file.name) == (base, channel)
+        )
+        if len(matches) > 1:
+            raise ToolError(
+                f"More than one {channel} file for {base}: "
+                + ", ".join(file.name for file in matches)
+            )
+        if matches:
+            return matches[0]
+    return None
 
 
 # Artifacts `decode` and `audio` leave next to each other in the decoded dir —

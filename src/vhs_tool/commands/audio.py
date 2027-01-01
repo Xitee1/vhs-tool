@@ -8,7 +8,7 @@ Port of tools/4_audio.sh.
 Input: a single <base> path (e.g. "./captures/VHS_PAL_Tape_010"). Resolves:
 
   <base>-hifi.flac    HiFi RF capture input
-  <base>-linear.flac  Linear capture input
+  <base>-linear.flac  Linear capture input (MISRC GUI: .wav)
   <output>/<base>-video.tbc.json   TBC JSON from video decode (required)
 
   <output>/<base>-hifi.flac             hifi-decode intermediate
@@ -37,8 +37,17 @@ import sys
 import time
 from pathlib import Path
 
-from ..common import ToolError, collapse_base_args, derive_base, log, resolve_binary
+from ..common import (
+    ToolError,
+    check_deps,
+    collapse_base_args,
+    derive_base,
+    find_capture,
+    log,
+    resolve_binary,
+)
 from ..config import get_config
+from ..flac import flac_decode_raw_cmd, header_count_too_small, read_flac_info
 
 _CFG = get_config()
 
@@ -103,21 +112,44 @@ def run_hifi_decode(args: argparse.Namespace, hifi_decode_bin: str, out: Path) -
 
     Returns the reported peak gain percentage (None if not found / dry run).
     """
+    hifi_file = Path(args.hifi_file)
+    unpack: list[str] = []
+    source = [str(hifi_file)]
+    # Workaround for https://github.com/oyvindln/vhs-decode/issues/400: hifi-decode
+    # stops at the header's sample count, which is 1/1000 of the real one in MISRC
+    # GUI captures. Such files are unpacked by flac, which reads until the end.
+    if hifi_file.suffix.lower() == ".flac":
+        info = read_flac_info(hifi_file)
+        if header_count_too_small(hifi_file, info):
+            log("FLAC header states too few samples — piping the whole file through flac")
+            unpack = flac_decode_raw_cmd(hifi_file)
+            source = ["--raw_format", "s8" if info.bytes_per_sample == 1 else "s16le", "-"]
+
     cmd = [
         hifi_decode_bin,
         f"--{args.standard}",
         "--audio_rate", HIFI_AUDIO_RATE,
         "--frequency", HIFI_DECODE_FREQ,
         "--threads", args.threads,
-        str(args.hifi_file),
+        *source,
         str(out),
     ]  # fmt: skip
     if args.verbose or args.dry_run:
-        print(f">>> {shlex.join(cmd)}", file=sys.stderr)
+        pipe = f"{shlex.join(unpack)} | " if unpack else ""
+        print(f">>> {pipe}{shlex.join(cmd)}", file=sys.stderr)
     if args.dry_run:
         return None
 
-    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    unpacker = subprocess.Popen(unpack, stdout=subprocess.PIPE) if unpack else None
+    proc = subprocess.Popen(
+        cmd,
+        stdin=unpacker.stdout if unpacker else None,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+    )
+    if unpacker:
+        unpacker.stdout.close()
     output_lines = []
     assert proc.stdout is not None
     for line in proc.stdout:
@@ -125,6 +157,8 @@ def run_hifi_decode(args: argparse.Namespace, hifi_decode_bin: str, out: Path) -
         output_lines.append(line)
     if proc.wait() != 0:
         raise ToolError(f"hifi-decode exited with code {proc.returncode}")
+    if unpacker and unpacker.wait() != 0:
+        raise ToolError(f"flac (decode) exited with code {unpacker.returncode}")
     return parse_peak_gain("".join(output_lines))
 
 
@@ -340,8 +374,13 @@ def cmd_audio(args: argparse.Namespace) -> int:
     out_dir = Path(args.output)
 
     # Fill file paths if not overridden
-    args.hifi_file = args.hifi_file or str(input_dir / f"{base}-hifi.flac")
-    args.linear_file = args.linear_file or str(input_dir / f"{base}-linear.flac")
+    args.hifi_file = args.hifi_file or str(
+        find_capture(input_dir, base, "hifi") or input_dir / f"{base}-hifi.flac"
+    )
+    args.linear_file = args.linear_file or str(
+        find_capture(input_dir, base, "linear", ("flac", "wav"))
+        or input_dir / f"{base}-linear.flac"
+    )
     # Default TBC JSON matches vhs-decode convention "<name>-video.tbc.json"
     # (fall back to the suffix-less form if only that exists).
     if args.tbc_json:
@@ -395,6 +434,7 @@ def cmd_audio(args: argparse.Namespace) -> int:
         raise ToolError(f"ffmpeg not found: {FFMPEG_BIN}")
     hifi_decode_bin = ""
     if not (args.skip_hifi_decode or args.skip_hifi):
+        check_deps("flac", "metaflac")
         hifi_decode_bin = resolve_binary(HIFI_DECODE_BIN, "hifi-decode")
     if not (Path(args.aaa_bin).is_file() and os.access(args.aaa_bin, os.X_OK)):
         raise ToolError(f"vhs-decode-aaa not executable: {args.aaa_bin}")

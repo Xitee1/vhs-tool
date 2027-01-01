@@ -1,5 +1,8 @@
+from types import SimpleNamespace
+
 import pytest
 
+from vhs_tool import flac
 from vhs_tool.cli import build_parser
 from vhs_tool.commands import audio
 from vhs_tool.commands.audio import derive_base, parse_peak_gain, process_hifi, validate_hifi
@@ -32,6 +35,32 @@ def test_validate_hifi():
     assert validate_hifi(5.0, 5.0) is True  # at threshold = valid (bash: fails only if <)
     assert validate_hifi(1.5, 5.0) is False
     assert validate_hifi(None, 5.0) is True  # unparsable → pass through unvalidated
+
+
+@pytest.mark.parametrize(
+    ("header_samples", "piped"),
+    [
+        (1_000, True),  # MISRC GUI: 1/1000 of the real count
+        (1_000_000, False),
+        (0, False),  # unknown: hifi-decode reads until the end by itself
+    ],
+)
+def test_hifi_decode_pipes_files_with_short_header(
+    tmp_path, monkeypatch, capsys, header_samples, piped
+):
+    hifi = tmp_path / "Tape_hifi_8-bit_10msps.flac"
+    hifi.write_bytes(bytes(600_000))
+    info = flac.FlacInfo("a" * 32, 65535, 65535, 10_000, 1, 8)
+    monkeypatch.setattr(audio, "read_flac_info", lambda file: info)
+    monkeypatch.setattr(
+        flac, "run", lambda *args, **kwargs: SimpleNamespace(stdout=f"{header_samples}\n")
+    )
+    args = build_parser().parse_args(["audio", "Tape", "--dry-run"])
+    args.hifi_file = str(hifi)
+
+    audio.run_hifi_decode(args, "hifi-decode", tmp_path / "out.flac")
+
+    assert ("--raw_format s8 - " in capsys.readouterr().err) is piped
 
 
 def _noise_decode_setup(tmp_path, monkeypatch, extra_args=()):

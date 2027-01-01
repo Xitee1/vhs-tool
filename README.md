@@ -22,7 +22,7 @@ step from RF capture to a publish-ready upload folder.
   - `decode`: vhs-decode (default: `./tools/vhs-decode/.venv/bin/vhs-decode`,
     falls back to PATH)
   - `audio`: ffmpeg, hifi-decode (default: `./tools/vhs-decode/.venv/bin/hifi-decode`,
-    falls back to PATH), vhs-decode-aaa AppImage
+    falls back to PATH), flac, vhs-decode-aaa AppImage
   - `export`: ffmpeg, ffprobe, tbc-tools AppImage (v3.3.4, includes tbc-video-export)
   - `encode`: ffmpeg, ffprobe, mkvmerge, x265, optionally vspipe/vspreview
     (VapourSynth) and mediainfo
@@ -103,6 +103,20 @@ Path arguments accept shell wildcards: commands that take a `<base>` path-prefix
 an expansion like `./captures/Tape_010-*` back to the one base it names, and
 rf-compress processes every capture file the wildcard matched. A pattern that
 spans more than one capture is an error.
+
+Captures made with [MISRC GUI](https://github.com/harrypm/MISRC-GUI) work under
+their own file names when the channel tags there are set to `video`, `hifi`,
+`linear` and `headswitch`:
+
+| vhs-tool                  | MISRC GUI                          |
+| ------------------------- | ---------------------------------- |
+| `<base>-video.flac`       | `<base>_video_8-bit.flac`          |
+| `<base>-hifi.flac`        | `<base>_hifi_8-bit_10msps.flac`    |
+| `<base>-linear.flac`      | `<base>_linear_stereo_ch1_ch2.wav` |
+| `<base>-headswitch.flac`  | `<base>_headswitch_audio_ch3.wav`  |
+
+rf-trim and the Internet Archive upload only accept FLAC. `vhs-tool rf-compress`
+converts the two WAV files.
 
 ### Capture (step 0)
 
@@ -263,11 +277,13 @@ vhs-tool rf-compress ./captures/VHS_PAL_Tape_010-video.u8 --rate 28636
 vhs-tool rf-compress ./captures/VHS_PAL_Tape_010-*
 ```
 
-Scans the directory non-recursively for `.u8`/`.r8`/`.u16`/`.s16`/`.r16` and
-derives the sample format from the extension (`--bps`/`--sign` override it, and
-are required for any other extension). Encoding uses `flac -8
---blocksize=65535 --lax` — level 8 is optimal for RF; levels 9+ bloat the file
-by ~42%. All cores are used when flac is ≥ 1.5.0 (`--threads`).
+Scans the directory non-recursively for `.u8`/`.r8`/`.u16`/`.s16`/`.r16`/`.wav`
+and derives the sample format from the extension (`--bps`/`--sign` override it, and
+are required for any other extension). WAV files describe their own format.
+Encoding uses `flac -8 --blocksize=65535 --lax` — level 8 is optimal for RF;
+levels 9+ bloat the file by ~42%. Linear audio keeps flac's default blocksize so
+that it stays playable everywhere. All cores are used when flac is ≥ 1.5.0
+(`--threads`).
 
 The FLAC is decoded again and compared to the raw original **via MD5** before
 the original is deleted; a mismatch or a crash leaves the raw file untouched and

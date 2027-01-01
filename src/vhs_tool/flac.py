@@ -32,7 +32,7 @@ import re
 from pathlib import Path
 from typing import NamedTuple
 
-from .common import ToolError, log, run
+from .common import ToolError, log, run, split_capture_name
 
 # -- Encode defaults -----------------------------------------------------------
 FLAC_LEVEL = 8  # optimal for RF data
@@ -152,9 +152,10 @@ def source_kind(file: Path, info: FlacInfo) -> str:
     the rest is the safe direction (it costs a little size, never playability).
     """
     name = file.name.lower()
-    if any(f"{channel}." in name for channel in AUDIO_CHANNELS):
+    channel = f"-{split_capture_name(name)[1]}"  # also knows the MISRC GUI names
+    if channel in AUDIO_CHANNELS or any(f"{c}." in name for c in AUDIO_CHANNELS):
         return "audio"
-    if any(f"{channel}." in name for channel in RF_DATA_CHANNELS):
+    if channel in RF_DATA_CHANNELS or any(f"{c}." in name for c in RF_DATA_CHANNELS):
         return "rf"
     return "rf" if info.max_blocksize > SUBSET_MAX_BLOCKSIZE else "audio"
 
@@ -173,6 +174,16 @@ def encode_settings(
 # =============================================================================
 
 
+def _encode_options(*, level: int, blocksize: int, threads: int, lax: bool) -> list[str]:
+    cmd = ["flac", "--silent", f"-{level}"]
+    if threads:
+        cmd.append(f"--threads={threads}")
+    cmd.append(f"--blocksize={blocksize}")
+    if lax:
+        cmd.append("--lax")
+    return cmd
+
+
 def flac_encode_cmd(
     file: Path | str, out: Path | None, *, bps: int, sign: str, rate: int, channels: int,
     blocksize: int, level: int, threads: int = 0, lax: bool = True,
@@ -183,12 +194,7 @@ def flac_encode_cmd(
     non-subset streams (needed for the RF blocksize of 65535) and must be off
     for subset audio files.
     """
-    cmd = ["flac", "--silent", f"-{level}"]
-    if threads:
-        cmd.append(f"--threads={threads}")
-    cmd.append(f"--blocksize={blocksize}")
-    if lax:
-        cmd.append("--lax")
+    cmd = _encode_options(level=level, blocksize=blocksize, threads=threads, lax=lax)
     cmd += [
         f"--sample-rate={rate}", f"--channels={channels}", f"--bps={bps}",
         f"--sign={sign}", f"--endian={ENDIAN}",
@@ -199,6 +205,14 @@ def flac_encode_cmd(
     else:
         cmd += [str(file), "-o", str(out)]
     return cmd
+
+
+def flac_encode_wav_cmd(
+    file: Path, out: Path, *, blocksize: int, level: int, threads: int = 0, lax: bool = True
+) -> list[str]:
+    """flac command line encoding a WAV/RF64 file, which describes its own format."""
+    cmd = _encode_options(level=level, blocksize=blocksize, threads=threads, lax=lax)
+    return [*cmd, "-f", str(file), "-o", str(out)]
 
 
 def flac_decode_raw_cmd(file: Path, *, sign: str = "signed") -> list[str]:
@@ -236,6 +250,17 @@ def read_flac_info(file: Path) -> FlacInfo:
         capture=True,
     ).stdout  # fmt: skip
     return parse_flac_info(out)
+
+
+def header_count_too_small(file: Path, info: FlacInfo) -> bool:
+    """Whether STREAMINFO states fewer samples than the file must hold.
+
+    FLAC never expands its input, so the file size proves a minimum. A count of
+    0 means "unknown" and is fine: readers then go on until the end of the file.
+    """
+    out = run(["metaflac", "--show-total-samples", file], capture=True).stdout
+    min_samples = file.stat().st_size * 8 // (info.channels * info.bps)
+    return 0 < int(out) < min_samples
 
 
 def parse_level_tag(output: str) -> int | None:

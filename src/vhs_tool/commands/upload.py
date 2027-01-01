@@ -33,21 +33,23 @@ import json
 import os
 import re
 import shutil
+from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
 from ..common import (
-    RF_CHANNELS,
     RF_EXTENSIONS,
     ToolError,
     ask,
     check_deps,
     confirm,
     expand_wildcards,
+    find_capture,
     format_tag,
     human_size,
     run,
     seconds_to_hms,
+    split_capture_name,
     video_duration,
 )
 from ..config import get_config
@@ -64,7 +66,8 @@ CHECKSUM_EXCLUDE = {"archive.sha256", "Notes.txt", "_rules.conf"}
 # usually wrong, so prompt with a placeholder the user fills in by hand instead.
 LINK_PLACEHOLDER = "[insert link]"
 
-_CAPTURE_DATE_RE = re.compile(r"-(\d{4})-(\d{2})-(\d{2})_\d{2}_\d{2}_\d{2}")
+# vhs-tool capture: "-2026-06-05_17_17_14", MISRC GUI: "_2026.12.29_01.03.43"
+_CAPTURE_DATE_RE = re.compile(r"[-_](\d{4})[-.](\d{2})[-.](\d{2})_\d{2}[_.]\d{2}[_.]\d{2}")
 _ATTACHMENT_RE = re.compile(r"^Attachment ID (\d+):.*file name '([^']+)'")
 
 
@@ -224,9 +227,8 @@ def mkv_attachments(mkv: Path) -> list[tuple[int, str]]:
     ]
 
 
-def find_rf(capture_dirs: list[str], base: str, suffix: str) -> Path | None:
-    """Find an RF capture file '<base><suffix>' in the capture dirs (depth 3, symlinks ok)."""
-    target = f"{base}{suffix}"
+def walk_capture_dirs(capture_dirs: list[str]) -> Iterator[tuple[Path, list[str]]]:
+    """(directory, file names) for everything in the capture dirs (depth 3, symlinks ok)."""
     for directory in capture_dirs:
         root = Path(directory)
         if not root.is_dir():
@@ -235,8 +237,23 @@ def find_rf(capture_dirs: list[str], base: str, suffix: str) -> Path | None:
             if len(Path(dirpath).relative_to(root).parts) > 2:
                 dirnames.clear()
                 continue
-            if target in filenames:
-                return Path(dirpath) / target
+            yield Path(dirpath), filenames
+
+
+def find_rf(capture_dirs: list[str], base: str, suffix: str) -> Path | None:
+    """Find the file '<base><suffix>' in the capture dirs."""
+    target = f"{base}{suffix}"
+    for directory, filenames in walk_capture_dirs(capture_dirs):
+        if target in filenames:
+            return directory / target
+    return None
+
+
+def find_rf_channel(capture_dirs: list[str], base: str, channel: str) -> Path | None:
+    """Find the FLAC capture of one channel ("video", "hifi", ...) in the capture dirs."""
+    for directory, _filenames in walk_capture_dirs(capture_dirs):
+        if file := find_capture(directory, base, channel):
+            return file
     return None
 
 
@@ -244,26 +261,18 @@ def find_uncompressed_rf(capture_dirs: list[str], base: str) -> list[Path]:
     """RF capture files for this tape that are NOT FLAC-compressed.
 
     The IA upload accepts only compressed (FLAC) RF. Any file named like an RF
-    channel for this tape (<base>-video/-hifi/-linear/-headswitch) but carrying a
-    raw/other extension (.u8, .wav, .ldf, ...) is collected so the run can abort
-    early with a clear message instead of silently shipping/omitting it.
+    channel for this tape (<base>-video/-hifi/-linear/-headswitch or the MISRC GUI
+    equivalent) but carrying a raw/other extension (.u8, .wav, .ldf, ...) is
+    collected so the run can abort early with a clear message instead of silently
+    shipping/omitting it.
     """
-    forbidden = {
-        f"{base}{channel}{ext}"
-        for channel in RF_CHANNELS
-        for ext in RF_EXTENSIONS
-        if ext != ".flac"
-    }
+    raw_extensions = tuple(ext for ext in RF_EXTENSIONS if ext != ".flac")
     found: list[Path] = []
-    for directory in capture_dirs:
-        root = Path(directory)
-        if not root.is_dir():
-            continue
-        for dirpath, dirnames, filenames in os.walk(root, followlinks=True):
-            if len(Path(dirpath).relative_to(root).parts) > 2:
-                dirnames.clear()
-                continue
-            found.extend(Path(dirpath) / name for name in filenames if name in forbidden)
+    for directory, filenames in walk_capture_dirs(capture_dirs):
+        for name in filenames:
+            name_base, channel = split_capture_name(name)
+            if channel and name_base == base and name.endswith(raw_extensions):
+                found.append(directory / name)
     return found
 
 
@@ -423,13 +432,13 @@ def gather_info(mkv: Path, base: str, capture_dirs: list[str], decoded_dir: Path
         has_linear_track=has_linear_track,
         audio_summary=audio_summary,
         chapters=mkv_chapters(mkv),
-        rf_video=find_rf(capture_dirs, base, "-video.flac"),
+        rf_video=find_rf_channel(capture_dirs, base, "video"),
         rf_video_20=find_rf(capture_dirs, base, "-video.8bit.20msps.flac"),
-        rf_hifi=find_rf(capture_dirs, base, "-hifi.flac"),
-        rf_linear=find_rf(capture_dirs, base, "-linear.flac"),
+        rf_hifi=find_rf_channel(capture_dirs, base, "hifi"),
+        rf_linear=find_rf_channel(capture_dirs, base, "linear"),
         # FLAC only — uncompressed/other-format RF is rejected by the early check
         # in cmd_upload (find_uncompressed_rf), so no .u8 fallback here.
-        rf_headswitch=find_rf(capture_dirs, base, "-headswitch.flac"),
+        rf_headswitch=find_rf_channel(capture_dirs, base, "headswitch"),
         info_txt=find_rf(capture_dirs, base, "-info.txt"),
         vhs_decode_version=detect_vhs_decode_version(decoded_dir, base),
         ia_identifier=ia_identifier(base),

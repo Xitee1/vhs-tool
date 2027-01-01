@@ -6,9 +6,11 @@ from vhs_tool.common import (
     ToolError,
     collapse_base_args,
     expand_wildcards,
+    find_capture,
     frame_rate,
     normalize_tz,
     seconds_to_ts,
+    split_capture_name,
     suffix_stripper,
     to_matroska_date,
     ts_to_seconds,
@@ -181,6 +183,52 @@ def test_collapse_base_args_decoded_artifacts(tmp_path):
         str(tmp_path / "X-linear.aligned.flac"),
     ]
     assert collapse_base_args(values, strip) == str(tmp_path / "X")
+
+
+# -- Capture file names --------------------------------------------------------
+
+GUI_BASE = "VHS_PAL_Tape_0034_2026.12.29_01.03.43"
+
+
+@pytest.mark.parametrize(
+    ("name", "expected"),
+    [
+        ("X-video.flac", ("X", "video")),
+        ("X-headswitch.u8", ("X", "headswitch")),
+        (f"{GUI_BASE}_video_8-bit.flac", (GUI_BASE, "video")),
+        (f"{GUI_BASE}_hifi_8-bit_10msps.flac", (GUI_BASE, "hifi")),
+        (f"{GUI_BASE}_linear_stereo_ch1_ch2.wav", (GUI_BASE, "linear")),
+        (f"{GUI_BASE}_headswitch_audio_ch3.wav", (GUI_BASE, "headswitch")),
+        # A channel word alone is part of the tape name, not a channel.
+        ("My_video", ("My_video", "")),
+        (GUI_BASE, (GUI_BASE, "")),
+    ],
+)
+def test_split_capture_name(name, expected):
+    assert split_capture_name(name) == expected
+
+
+def test_collapse_base_args_gui_capture_set(tmp_path):
+    values = [
+        str(tmp_path / f"{GUI_BASE}{suffix}")
+        for suffix in ("_hifi_8-bit_10msps.flac", "_misrc_capture.log", "_video_8-bit.flac")
+    ]
+    assert collapse_base_args(values) == str(tmp_path / GUI_BASE)
+
+
+def test_find_capture(tmp_path):
+    _touch(tmp_path, "X_video_8-bit.flac", "X1_hifi_8-bit.flac", "X_linear_stereo_ch1_ch2.wav")
+    assert find_capture(tmp_path, "X", "video") == tmp_path / "X_video_8-bit.flac"
+    assert find_capture(tmp_path, "X", "hifi") is None  # X1 is another tape
+    assert find_capture(tmp_path, "X", "linear") is None
+    wav = tmp_path / "X_linear_stereo_ch1_ch2.wav"
+    assert find_capture(tmp_path, "X", "linear", ("flac", "wav")) == wav
+
+    _touch(tmp_path, "X_video_16-bit.flac")
+    with pytest.raises(ToolError, match="More than one video file"):
+        find_capture(tmp_path, "X", "video")
+    _touch(tmp_path, "X-video.flac")
+    assert find_capture(tmp_path, "X", "video") == tmp_path / "X-video.flac"
 
 
 def test_suffix_stripper_strips_only_known_suffixes():

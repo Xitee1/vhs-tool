@@ -184,13 +184,15 @@ def video_export_cmd(
     if process_vbi:
         cmd.append("--process-vbi")
     # Without --no-overcorrect, tape sources default to heavy dropout correction.
+    # tbc-video-export drops everything after the last dot of the output name, so
+    # it gets the extension — "Tape_2026.12.29_01.03.43" would lose its ".43".
     cmd += [
         "--no-overcorrect",
         "--export-metadata",
         "--profile",
         "ffv1",
         tbc_file,
-        output,
+        f"{output}.mkv",
     ]
     return cmd
 

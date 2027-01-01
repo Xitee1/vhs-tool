@@ -215,6 +215,18 @@ def test_cmd_trim_preflight_refuses_stale_files(tmp_path, monkeypatch, patched_i
     assert video.read_bytes() == b"video"
 
 
+def test_cmd_trim_preflight_refuses_wav(tmp_path, monkeypatch, patched_io):
+    calls = []
+    monkeypatch.setattr(trim, "encode_head", lambda *a, **kw: calls.append(a))
+    (tmp_path / "Tape_video_8-bit.flac").write_bytes(b"video")
+    (tmp_path / "Tape_linear_stereo_ch1_ch2.wav").write_bytes(b"linear")
+
+    with pytest.raises(ToolError, match="cannot trim WAV"):
+        trim.cmd_trim(_args(tmp_path / "Tape"))
+
+    assert calls == []
+
+
 def test_cmd_trim_delete_original_deferred_until_all_succeed(tmp_path, monkeypatch, patched_io):
     def fake_encode(file, out, *args, **kwargs):
         if "hifi" in Path(file).name:
