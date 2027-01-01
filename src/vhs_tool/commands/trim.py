@@ -46,7 +46,16 @@ import subprocess
 import sys
 from pathlib import Path
 
-from ..common import ToolError, check_deps, collapse_base_args, derive_base, log, run, soxi
+from ..common import (
+    ToolError,
+    check_deps,
+    collapse_base_args,
+    derive_base,
+    find_capture,
+    log,
+    run,
+    soxi,
+)
 from ..flac import (
     CHUNK,
     FLAC_LEVEL,
@@ -68,11 +77,12 @@ _NUM_RE = re.compile(r"^[0-9]*\.?[0-9]+$")
 
 # Channel discovery: (channel, required, extensions-in-preference-order).
 # .flac is preferred for headswitch, with .u8 (raw unsigned 8-bit) as fallback.
+# The .wav files MISRC GUI writes are found too, but cannot be trimmed.
 _DISCOVER = (
     ("video", True, ("flac",)),
     ("hifi", False, ("flac",)),
-    ("linear", False, ("flac",)),
-    ("headswitch", False, ("flac", "u8")),
+    ("linear", False, ("flac", "wav")),
+    ("headswitch", False, ("flac", "u8", "wav")),
 )
 
 
@@ -537,10 +547,7 @@ def cmd_trim(args: argparse.Namespace) -> int:
     ref_file: Path | None = None
     trim_files: list[Path] = []
     for channel, required, exts in _DISCOVER:
-        candidate = next(
-            (c for ext in exts if (c := input_dir / f"{base}-{channel}.{ext}").is_file()),
-            None,
-        )
+        candidate = find_capture(input_dir, base, channel, exts)
         if candidate is None:
             if required:
                 joined = ",".join(exts)
@@ -560,8 +567,16 @@ def cmd_trim(args: argparse.Namespace) -> int:
     for f in trim_files:
         log(f"  · {f.name}")
 
-    # -- Pre-flight: refuse to touch ANY file while stale temp/backup files exist.
-    # Trimming only part of the set would silently desynchronize the channels.
+    # -- Pre-flight: refuse to touch ANY file while the set contains WAV files or
+    # stale temp/backup files exist. Trimming only part of the set would silently
+    # desynchronize the channels.
+    wav_files = [f for f in trim_files if f.suffix == ".wav"]
+    if wav_files:
+        listing = "\n".join(f"  {f}" for f in wav_files)
+        raise ToolError(
+            "rf-trim cannot trim WAV files — convert them to FLAC first; "
+            f"no file was modified:\n{listing}"
+        )
     stale = [p for f in trim_files for p in work_paths(f) if p.exists()]
     if stale:
         listing = "\n".join(f"  {p}" for p in stale)

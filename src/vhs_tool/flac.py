@@ -32,7 +32,7 @@ import re
 from pathlib import Path
 from typing import NamedTuple
 
-from .common import ToolError, log, run
+from .common import ToolError, log, run, split_capture_name
 
 # -- Encode defaults -----------------------------------------------------------
 FLAC_LEVEL = 8  # optimal for RF data
@@ -152,9 +152,10 @@ def source_kind(file: Path, info: FlacInfo) -> str:
     the rest is the safe direction (it costs a little size, never playability).
     """
     name = file.name.lower()
-    if any(f"{channel}." in name for channel in AUDIO_CHANNELS):
+    channel = f"-{split_capture_name(name)[1]}"  # also knows the MISRC GUI names
+    if channel in AUDIO_CHANNELS or any(f"{c}." in name for c in AUDIO_CHANNELS):
         return "audio"
-    if any(f"{channel}." in name for channel in RF_DATA_CHANNELS):
+    if channel in RF_DATA_CHANNELS or any(f"{c}." in name for c in RF_DATA_CHANNELS):
         return "rf"
     return "rf" if info.max_blocksize > SUBSET_MAX_BLOCKSIZE else "audio"
 

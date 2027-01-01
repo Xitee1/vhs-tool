@@ -9,6 +9,7 @@ from vhs_tool.commands.upload import (
     copy_into,
     encode_atomic,
     find_rf,
+    find_rf_channel,
     find_uncompressed_rf,
     ia_identifier,
     normalize_platform,
@@ -54,6 +55,7 @@ def test_seconds_to_yt_ts():
 
 def test_parse_capture_date():
     assert parse_capture_date(BASE) == ("2026-06-05", "05.06.2026")
+    assert parse_capture_date("Tape_2026.12.29_01.03.43") == ("2026-12-29", "29.12.2026")
 
 
 def test_parse_capture_date_missing():
@@ -81,6 +83,15 @@ def test_find_uncompressed_rf_flags_non_flac(tmp_path):
     (tmp_path / f"{base}-hifi.wav").touch()
     flagged = sorted(p.name for p in find_uncompressed_rf([str(tmp_path)], base))
     assert flagged == [f"{base}-headswitch.u8", f"{base}-hifi.wav"]
+
+
+def test_rf_lookup_knows_gui_names(tmp_path):
+    (tmp_path / "Tape_hifi_8-bit_10msps.flac").touch()
+    (tmp_path / "Tape_linear_stereo_ch1_ch2.wav").touch()
+    dirs = [str(tmp_path)]
+    assert find_rf_channel(dirs, "Tape", "hifi") == tmp_path / "Tape_hifi_8-bit_10msps.flac"
+    assert find_rf_channel(dirs, "Tape", "video") is None
+    assert find_uncompressed_rf(dirs, "Tape") == [tmp_path / "Tape_linear_stereo_ch1_ch2.wav"]
 
 
 def test_ia_identifier():

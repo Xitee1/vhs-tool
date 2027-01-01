@@ -51,7 +51,7 @@ def test_video_export_cmd():
         "--profile",
         "ffv1",
         "tape-video.tbc",
-        "out",
+        "out.mkv",
     ]
 
 

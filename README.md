@@ -104,6 +104,20 @@ an expansion like `./captures/Tape_010-*` back to the one base it names, and
 rf-compress processes every capture file the wildcard matched. A pattern that
 spans more than one capture is an error.
 
+Captures made with [MISRC GUI](https://github.com/harrypm/MISRC-GUI) work under
+their own file names when the channel tags there are set to `video`, `hifi`,
+`linear` and `headswitch`:
+
+| vhs-tool                  | MISRC GUI                          |
+| ------------------------- | ---------------------------------- |
+| `<base>-video.flac`       | `<base>_video_8-bit.flac`          |
+| `<base>-hifi.flac`        | `<base>_hifi_8-bit_10msps.flac`    |
+| `<base>-linear.flac`      | `<base>_linear_stereo_ch1_ch2.wav` |
+| `<base>-headswitch.flac`  | `<base>_headswitch_audio_ch3.wav`  |
+
+rf-trim and the Internet Archive upload only accept FLAC, so the two WAV files
+have to be converted first.
+
 ### Capture (step 0)
 
 Records the RF streams via [cxadc_vhs_server](https://github.com/namazso/cxadc_vhs_server)

@@ -24,7 +24,15 @@ import sys
 import time
 from pathlib import Path
 
-from ..common import ToolError, collapse_base_args, derive_base, log, resolve_binary, run
+from ..common import (
+    ToolError,
+    collapse_base_args,
+    derive_base,
+    find_capture,
+    log,
+    resolve_binary,
+    run,
+)
 from ..config import get_config
 
 _CFG = get_config()
@@ -202,7 +210,10 @@ def cmd_decode(args: argparse.Namespace) -> int:
     if not base:
         raise ToolError("Could not derive base name from input")
 
-    input_file = Path(args.input) if args.input else input_dir / f"{base}-video.flac"
+    if args.input:
+        input_file = Path(args.input)
+    else:
+        input_file = find_capture(input_dir, base, "video") or input_dir / f"{base}-video.flac"
     # Output base (vhs-decode appends .tbc, _chroma.tbc, .tbc.json itself)
     output_base = Path(args.output) / f"{base}-video"
 

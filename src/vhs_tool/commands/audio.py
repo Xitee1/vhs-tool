@@ -8,7 +8,7 @@ Port of tools/4_audio.sh.
 Input: a single <base> path (e.g. "./captures/VHS_PAL_Tape_010"). Resolves:
 
   <base>-hifi.flac    HiFi RF capture input
-  <base>-linear.flac  Linear capture input
+  <base>-linear.flac  Linear capture input (MISRC GUI: .wav)
   <output>/<base>-video.tbc.json   TBC JSON from video decode (required)
 
   <output>/<base>-hifi.flac             hifi-decode intermediate
@@ -37,7 +37,14 @@ import sys
 import time
 from pathlib import Path
 
-from ..common import ToolError, collapse_base_args, derive_base, log, resolve_binary
+from ..common import (
+    ToolError,
+    collapse_base_args,
+    derive_base,
+    find_capture,
+    log,
+    resolve_binary,
+)
 from ..config import get_config
 
 _CFG = get_config()
@@ -340,8 +347,13 @@ def cmd_audio(args: argparse.Namespace) -> int:
     out_dir = Path(args.output)
 
     # Fill file paths if not overridden
-    args.hifi_file = args.hifi_file or str(input_dir / f"{base}-hifi.flac")
-    args.linear_file = args.linear_file or str(input_dir / f"{base}-linear.flac")
+    args.hifi_file = args.hifi_file or str(
+        find_capture(input_dir, base, "hifi") or input_dir / f"{base}-hifi.flac"
+    )
+    args.linear_file = args.linear_file or str(
+        find_capture(input_dir, base, "linear", ("flac", "wav"))
+        or input_dir / f"{base}-linear.flac"
+    )
     # Default TBC JSON matches vhs-decode convention "<name>-video.tbc.json"
     # (fall back to the suffix-less form if only that exists).
     if args.tbc_json:

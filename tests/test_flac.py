@@ -95,6 +95,8 @@ def test_detect_threads_asks_the_installed_flac(monkeypatch):
         ("tape-headswitch.flac", 1152, "rf"),
         ("tape-linear.flac", 1152, "audio"),
         ("tape-linear.flac", 65535, "audio"),  # never turn linear into a non-subset stream
+        ("tape_video_8-bit.flac", 4096, "rf"),  # MISRC GUI names
+        ("tape_linear_stereo_ch1_ch2.flac", 65535, "audio"),
         # Without a known suffix the blocksize is the fallback signal.
         ("something.flac", 65535, "rf"),
         ("something.flac", 4608, "audio"),  # exactly the subset limit
