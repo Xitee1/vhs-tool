@@ -1,5 +1,3 @@
-import os
-
 import pytest
 
 import vhs_tool.commands.encode as encode
@@ -86,19 +84,24 @@ def test_parse_chapters_invalid_timestamp_rejected():
         parse_chapters(["2:14 Main"])
 
 
-def test_find_exported_audio_takes_the_latest(tmp_path):
+def test_find_exported_audio(tmp_path):
     base = str(tmp_path / "X")
-    assert find_exported_audio(base, "linear") is None
+    assert find_exported_audio(base) == (None, None)
 
-    opus, flac = tmp_path / "X.linear.opus", tmp_path / "X.linear.flac"
-    opus.touch()
-    assert find_exported_audio(base, "linear") == opus
-    flac.touch()
-    os.utime(opus, (1000, 1000))
-    os.utime(flac, (2000, 2000))
-    assert find_exported_audio(base, "linear") == flac
-    os.utime(opus, (3000, 3000))
-    assert find_exported_audio(base, "linear") == opus
+    linear, hifi = tmp_path / "X.linear.opus", tmp_path / "X.hifi.flac"
+    linear.touch()
+    assert find_exported_audio(base) == (None, linear)
+    hifi.touch()
+    assert find_exported_audio(base) == (hifi, linear)
+
+
+def test_find_exported_audio_rejects_a_track_in_both_formats(tmp_path):
+    for name in ("X.hifi.opus", "X.linear.opus", "X.linear.flac"):
+        (tmp_path / name).touch()
+    with pytest.raises(ToolError, match="keep only one") as error:
+        find_exported_audio(str(tmp_path / "X"))
+    assert "X.linear.opus" in str(error.value) and "X.linear.flac" in str(error.value)
+    assert "X.hifi.opus" not in str(error.value)
 
 
 def test_cut_audio_cuts_flac_to_the_sample(tmp_path, monkeypatch):

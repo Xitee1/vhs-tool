@@ -213,11 +213,25 @@ def cut_audio(input_file: Path, track: str, keep: list[Segment], work_dir: Path)
     return output_file
 
 
-def find_exported_audio(input_base: str, track: str) -> Path | None:
-    """The audio track `export` wrote last, as Opus or FLAC (None if there is none)."""
-    candidates = (Path(f"{input_base}.{track}.{ext}") for ext in ("opus", "flac"))
-    files = [file for file in candidates if file.is_file()]
-    return max(files, key=lambda file: file.stat().st_mtime, default=None)
+def find_exported_audio(input_base: str) -> tuple[Path | None, Path | None]:
+    """The (HiFi, Linear) files `export` wrote, each either Opus or FLAC.
+
+    A track that exists in both formats is an error: only the user knows which
+    one belongs into the final file.
+    """
+    hifi, linear = (
+        [
+            file
+            for ext in ("opus", "flac")
+            if (file := Path(f"{input_base}.{track}.{ext}")).is_file()
+        ]
+        for track in ("hifi", "linear")
+    )
+    duplicates = [file for files in (hifi, linear) if len(files) > 1 for file in files]
+    if duplicates:
+        listing = "\n".join(f"  {file}" for file in duplicates)
+        raise ToolError(f"Audio exists as Opus and FLAC — keep only one of them:\n{listing}")
+    return (hifi[0] if hifi else None, linear[0] if linear else None)
 
 
 # =============================================================================
@@ -383,8 +397,7 @@ def cmd_encode(args: argparse.Namespace) -> int:
     base = Path(collapse_base_args(args.input_base, strip))
     input_base = str(base.with_name(strip(base.name)))  # a full artifact file name works too
     ffv1_file = Path(f"{input_base}.ffv1.mkv")
-    hifi_file = find_exported_audio(input_base, "hifi")
-    linear_file = find_exported_audio(input_base, "linear")
+    hifi_file, linear_file = find_exported_audio(input_base)
 
     if not ffv1_file.is_file():
         raise ToolError(f"FFV1 not found: {ffv1_file}")
@@ -470,7 +483,6 @@ def cmd_encode(args: argparse.Namespace) -> int:
     )
     print(f"Deinterlace:  {'yes (QTGMC)' if deinterlace else 'no (progressive)'}")
     print(f"HiFi:         {'yes' if hifi_file else 'no'}")
-    print(f"Audio:        {', '.join(file.name for file in (hifi_file, linear_file) if file)}")
     if args.test:
         print(f"Test segment: {args.test[0]} + {args.test[1]}")
     if keep_segments:

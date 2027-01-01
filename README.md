@@ -183,8 +183,8 @@ vhs-tool export --lossless-audio ./decoded/<name>
 # → export/<name>.{ffv1.mkv,linear.flac,hifi.flac}
 ```
 
-`--lossless-audio` copies the aligned FLAC files unchanged. `encode` uses
-whichever version of a track was exported last.
+`--lossless-audio` copies the aligned FLAC files unchanged. `encode` takes either
+format and stops if a track exists in both.
 
 ### Encode (step 4)
 
