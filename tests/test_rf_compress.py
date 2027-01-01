@@ -1,4 +1,5 @@
 import hashlib
+import struct
 from pathlib import Path
 
 import pytest
@@ -15,6 +16,7 @@ from vhs_tool.commands.rf_compress import (
     human_bytes,
     parse_ana_frame,
     parse_ana_order,
+    read_wav_info,
     recompress_file,
 )
 from vhs_tool.common import ToolError
@@ -54,6 +56,48 @@ def test_find_raw_files_is_not_recursive(tmp_path):
     found = [p.name for p in find_raw_files(tmp_path)]
     # grouped by extension in RAW_FORMATS order, sorted within a group
     assert found == ["a-video.u8", "b-video.u8", "c-video.s16"]
+
+
+WAV_DATA = b"\x01\x02\x03" * 20  # 10 stereo samples with 24 bits
+
+
+def _wav(data: bytes = WAV_DATA, *, rf64: bool = False, data_size: int | None = None) -> bytes:
+    """A WAV file as MISRC GUI writes it: reserved ds64 block, 18-byte format, data."""
+    size = len(data) if data_size is None else data_size
+    ds64 = struct.pack("<4sIQQQI", b"ds64" if rf64 else b"JUNK", 28, 0, size, 0, 0)
+    fmt = struct.pack("<4sIHHIIHHH", b"fmt ", 18, 1, 2, 46875, 281250, 6, 24, 0)
+    header = struct.pack("<4sI4s", b"RF64" if rf64 else b"RIFF", 0xFFFFFFFF, b"WAVE")
+    return header + ds64 + fmt + struct.pack("<4sI", b"data", 0xFFFFFFFF if rf64 else size) + data
+
+
+@pytest.mark.parametrize("rf64", [False, True])
+def test_read_wav_info(tmp_path, rf64):
+    file = tmp_path / "a.wav"
+    file.write_bytes(_wav(rf64=rf64))
+
+    info = read_wav_info(file)
+
+    assert (info.bps, info.channels, info.rate) == (24, 2, 46875)
+    assert file.read_bytes()[info.data_start :] == WAV_DATA
+    assert info.data_size == len(WAV_DATA)
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        bytes(100),  # capture still running: the header is written at the end
+        b"",
+        _wav(data_size=0),
+        _wav(data_size=len(WAV_DATA) - 6),  # samples the header does not know about
+        _wav(data_size=len(WAV_DATA) + 6),  # truncated
+        _wav()[:40],
+    ],
+)
+def test_read_wav_info_rejects_incomplete_files(tmp_path, content):
+    file = tmp_path / "a.wav"
+    file.write_bytes(content)
+    with pytest.raises(ToolError):
+        read_wav_info(file)
 
 
 def test_find_flac_files_skips_partials_and_subdirs(tmp_path):
@@ -310,6 +354,44 @@ def test_compress_file_dry_run_touches_nothing(tmp_path, fake_flac):
     assert fake.commands == []
 
 
+@pytest.mark.parametrize(
+    ("name", "blocksize", "lax"),
+    [
+        ("Tape_linear_stereo_ch1_ch2", 4096, False),
+        ("Tape_headswitch_audio_ch3", 65535, True),
+    ],
+)
+def test_compress_wav(tmp_path, fake_flac, name, blocksize, lax):
+    fake = fake_flac(corrupt=WAV_DATA)  # the FLAC decodes to the samples without the header
+    wav = _raw(tmp_path, f"{name}.wav", _wav())
+
+    assert compress_file(wav).status == "compressed"
+
+    assert not wav.exists()
+    assert (tmp_path / f"{name}.flac").is_file()
+    assert f"--blocksize={blocksize}" in fake.commands[0]
+    assert ("--lax" in fake.commands[0]) is lax
+    assert not any(arg.startswith("--bps") for arg in fake.commands[0])  # flac reads the header
+
+
+def test_compress_wav_mismatch_keeps_the_wav(tmp_path, fake_flac):
+    fake_flac(corrupt=WAV_DATA[:-6])
+    wav = _raw(tmp_path, "Tape_linear_stereo_ch1_ch2.wav", _wav())
+
+    assert compress_file(wav).status == "error"
+    assert wav.read_bytes() == _wav()
+    assert not (tmp_path / "Tape_linear_stereo_ch1_ch2.flac").exists()
+
+
+def test_compress_incomplete_wav_is_left_alone(tmp_path, fake_flac):
+    fake = fake_flac()
+    wav = _raw(tmp_path, "Tape_linear_stereo_ch1_ch2.wav", bytes(100))
+
+    assert compress_file(wav).status == "error"
+    assert wav.exists()
+    assert fake.commands == []
+
+
 def test_md5_helpers_agree_on_identical_data(tmp_path, fake_flac):
     """The verification compares the raw file against the decoded FLAC bytes."""
     fake_flac()
@@ -537,9 +619,10 @@ def test_recompress_rf_source_that_lost_its_blocksize_is_repaired(tmp_path, fake
 def test_collect_input_files_directory_scan(tmp_path):
     (tmp_path / "a.u8").write_bytes(b"\x00")
     (tmp_path / "b.flac").write_bytes(b"\x00")
+    (tmp_path / "c.wav").write_bytes(b"\x00")
     (tmp_path / "notes.txt").write_bytes(b"\x00")
     result = collect_input_files([str(tmp_path)], forced_format=False)
-    assert result.raw == [tmp_path / "a.u8"]
+    assert result.raw == [tmp_path / "a.u8", tmp_path / "c.wav"]
     assert result.flac == [tmp_path / "b.flac"]
     assert result.ignored == []
     assert result.dirs == 1

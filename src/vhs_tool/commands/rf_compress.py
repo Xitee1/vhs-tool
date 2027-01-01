@@ -10,6 +10,7 @@ derived from the extension:
   .u8  / .r8     8-bit unsigned
   .u16          16-bit unsigned
   .s16 / .r16   16-bit signed
+  .wav          read from the WAV header (linear and headswitch of MISRC GUI)
 
 Each file is encoded to `<name>.flac` with the settings that are optimal for RF
 data, the FLAC is decoded again and compared to the original via MD5, and only
@@ -25,6 +26,7 @@ settings follow the source's character: RF-style files (non-subset blocksize)
 keep the RF settings (`--blocksize` + --lax), normal subset audio files (e.g.
 linear captures) are re-encoded as subset streams at flac's default blocksize —
 they stay playable everywhere, and on real audio that also compresses better.
+WAV files are treated the same way.
 
 FLAC does not record its compression level, so the decision is made by
 measurement: a probe re-encodes the first `--probe-size` MiB of the file and
@@ -58,6 +60,7 @@ import contextlib
 import hashlib
 import re
 import shlex
+import struct
 import subprocess
 import sys
 import threading
@@ -77,6 +80,7 @@ from ..flac import (
     encode_settings,
     flac_decode_raw_cmd,
     flac_encode_cmd,
+    flac_encode_wav_cmd,
     flac_metadata_length,
     read_flac_info,
     read_level_tag,
@@ -100,6 +104,8 @@ RAW_FORMATS: dict[str, tuple[int, str]] = {
     "s16": (16, "signed"),
     "r16": (16, "signed"),
 }
+# Everything that gets compressed to FLAC; WAV files carry their own format.
+INPUT_EXTENSIONS = (*RAW_FORMATS, "wav")
 
 _ANA_FRAME_RE = re.compile(r"^frame=\d+\toffset=(\d+)\tbits=(\d+)\tblocksize=(\d+)\t")
 _ANA_ORDER_RE = re.compile(r"\ttype=(?:LPC|FIXED)\torder=(\d+)")
@@ -109,6 +115,16 @@ class CompressResult(NamedTuple):
     status: str  # "compressed" | "skipped" | "error"
     raw_size: int = 0
     flac_size: int = 0
+
+
+class WavInfo(NamedTuple):
+    """Format of a WAV file and where its samples are."""
+
+    bps: int
+    channels: int
+    rate: int
+    data_start: int
+    data_size: int
 
 
 class AnaFrame(NamedTuple):
@@ -162,6 +178,44 @@ def detect_format(ext: str) -> tuple[int, str] | None:
     return RAW_FORMATS.get(ext.lstrip(".").lower())
 
 
+def read_wav_info(file: Path) -> WavInfo:
+    """Read the header of a WAV or RF64 file (MISRC GUI writes RF64 above 2 GiB).
+
+    The samples have to fill the rest of the file exactly. That rejects captures
+    that are still running or broke off, whose header does not cover all samples —
+    compressing those would lose data.
+    """
+    with open(file, "rb") as f:
+        head = f.read(12)
+        if head[:4] not in (b"RIFF", b"RF64") or head[8:] != b"WAVE":
+            raise ToolError("not a complete WAV file")
+        fmt = None
+        data_size_64 = 0
+        while len(header := f.read(8)) == 8:
+            chunk, size = struct.unpack("<4sI", header)
+            if chunk == b"data":
+                break
+            next_chunk = f.tell() + size + size % 2
+            body = f.read(min(size, 64))
+            if chunk == b"fmt " and len(body) >= 16:
+                _tag, channels, rate, _bytes, _align, bps = struct.unpack_from("<HHIIHH", body)
+                fmt = (bps, channels, rate)
+            elif chunk == b"ds64" and len(body) >= 16:
+                data_size_64 = struct.unpack_from("<Q", body, 8)[0]
+            f.seek(next_chunk)
+        else:
+            raise ToolError("WAV file has no data")
+        if fmt is None:
+            raise ToolError("WAV file has no format")
+        if head[:4] == b"RF64" and size == 0xFFFFFFFF:
+            size = data_size_64
+        start = f.tell()
+    rest = file.stat().st_size - start
+    if size == 0 or rest not in (size, size + size % 2):
+        raise ToolError(f"WAV header states {size} bytes of samples, the file has {rest}")
+    return WavInfo(*fmt, data_start=start, data_size=size)
+
+
 def parse_ana_frame(line: str) -> AnaFrame | None:
     """Frame accounting from one `flac --analyze` line, or None for other lines."""
     match = _ANA_FRAME_RE.match(line)
@@ -197,7 +251,7 @@ def build_plan(
 def find_raw_files(directory: Path) -> list[Path]:
     """Raw capture files directly in `directory` (no recursion), grouped by extension."""
     files: list[Path] = []
-    for ext in RAW_FORMATS:
+    for ext in INPUT_EXTENSIONS:
         files.extend(sorted(p for p in directory.glob(f"*.{ext}") if p.is_file()))
     return files
 
@@ -238,7 +292,7 @@ def collect_input_files(values: list[str], *, forced_format: bool) -> InputFiles
         elif path.is_file():
             if path.suffix.lower() == ".flac":
                 flac.append(path)
-            elif detect_format(path.suffix) or forced_format:
+            elif path.suffix.lower().lstrip(".") in INPUT_EXTENSIONS or forced_format:
                 raw.append(path)
             else:
                 ignored.append(path)
@@ -252,12 +306,15 @@ def collect_input_files(values: list[str], *, forced_format: bool) -> InputFiles
 # =============================================================================
 
 
-def md5_file(file: Path) -> str:
-    """MD5 of a file's bytes."""
+def md5_file(file: Path, start: int = 0, size: int | None = None) -> str:
+    """MD5 of a file's bytes, or of the `size` bytes from `start` on."""
     digest = hashlib.md5()
+    remaining = file.stat().st_size - start if size is None else size
     with open(file, "rb") as f:
-        while chunk := f.read(CHUNK):
+        f.seek(start)
+        while chunk := f.read(min(CHUNK, remaining)):
             digest.update(chunk)
+            remaining -= len(chunk)
     return digest.hexdigest()
 
 
@@ -407,9 +464,10 @@ def compress_file(
     """Compress one raw capture to FLAC, verify it via MD5, drop the original.
 
     `bps`/`sign` override the values auto-detected from the extension (both are
-    needed for an extension this tool does not know). The FLAC is written to a
-    `.part` file and only renamed onto `<name>.flac` after the MD5 of the
-    decoded data matched the original — a crashed or mismatching run therefore
+    needed for an extension this tool does not know). WAV files always use the
+    format in their header and the encode settings of their channel. The FLAC is
+    written to a `.part` file and only renamed onto `<name>.flac` after the MD5 of
+    the decoded data matched the original — a crashed or mismatching run therefore
     never leaves a file that the next run would skip as "already compressed".
     """
     out = file.with_suffix(".flac")
@@ -419,8 +477,20 @@ def compress_file(
         log(f"    → FLAC already exists: {out.name}, skipping")
         return CompressResult("skipped")
 
+    wav: WavInfo | None = None
+    lax = True
     detected = detect_format(file.suffix)
-    if bps is None or sign is None:
+    if file.suffix.lower() == ".wav":
+        try:
+            wav = read_wav_info(file)
+        except ToolError as exc:
+            log(f"    ✗ {exc}, skipping")
+            return CompressResult("error")
+        bps, channels, rate = wav.bps, wav.channels, wav.rate
+        sign = "unsigned" if bps == 8 else "signed"  # fixed by the WAV format
+        info = FlacInfo("", 0, 0, rate, channels, bps)
+        blocksize, lax = encode_settings(file, info, blocksize)
+    elif bps is None or sign is None:
         if detected is None:
             log(f"    → cannot auto-detect format for {file.suffix}, skipping (use --bps/--sign)")
             return CompressResult("skipped")
@@ -439,15 +509,21 @@ def compress_file(
     part.unlink(missing_ok=True)  # stale partial from a previous crash
 
     # -- 1. Compress raw → FLAC ------------------------------------------------
-    cmd = flac_encode_cmd(
-        file, part, bps=bps, sign=sign, rate=rate, channels=channels,
-        blocksize=blocksize, level=flac_level, threads=threads,
-    )  # fmt: skip
+    if wav:
+        cmd = flac_encode_wav_cmd(
+            file, part, blocksize=blocksize, level=flac_level, threads=threads, lax=lax
+        )
+    else:
+        cmd = flac_encode_cmd(
+            file, part, bps=bps, sign=sign, rate=rate, channels=channels,
+            blocksize=blocksize, level=flac_level, threads=threads,
+        )  # fmt: skip
     log(f"    → compressing with flac -{flac_level}" + (f" --threads={threads}" if threads else ""))
     if verbose:
         print(f"  $ {shlex.join(cmd)}", file=sys.stderr)
     try:
-        run(cmd, check=True)
+        # Captured for WAV: flac warns about harmless details of MISRC GUI's header.
+        run(cmd, check=True, capture=wav is not None)
     except ToolError as exc:
         log(f"    ✗ flac encoding failed ({exc}), skipping")
         part.unlink(missing_ok=True)
@@ -466,7 +542,7 @@ def compress_file(
     # -- 2. Verify the decoded FLAC is bit-identical to the raw input -----------
     log("    → verifying MD5 ...")
     try:
-        hash_orig = md5_file(file)
+        hash_orig = md5_file(file, wav.data_start, wav.data_size) if wav else md5_file(file)
         hash_new = md5_flac_raw(part, sign=sign)
     except ToolError as exc:
         log(f"    ✗ verification failed ({exc}), keeping original")
@@ -784,13 +860,13 @@ def cmd_rf_compress(args: argparse.Namespace) -> int:
     if ignored:
         names = ", ".join(p.name for p in ignored[:5]) + (", ..." if len(ignored) > 5 else "")
         log(f"Ignoring {len(ignored)} file(s) with unknown extension: {names}")
-        log("  (raw formats: " + ", ".join(f"*.{ext}" for ext in RAW_FORMATS)
+        log("  (raw formats: " + ", ".join(f"*.{ext}" for ext in INPUT_EXTENSIONS)
             + "; --bps + --sign compress other extensions as raw)")  # fmt: skip
 
     if not raw_files and not flac_files:
         where = f" in: {paths[0]}" if len(paths) == 1 else ""
         log(f"No capture files found{where}")
-        log("  (looked for: " + ", ".join(f"*.{ext}" for ext in RAW_FORMATS) + ", *.flac)")
+        log("  (looked for: " + ", ".join(f"*.{ext}" for ext in INPUT_EXTENSIONS) + ", *.flac)")
         return 0
 
     if dirs or len(paths) > 1:

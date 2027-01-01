@@ -174,6 +174,16 @@ def encode_settings(
 # =============================================================================
 
 
+def _encode_options(*, level: int, blocksize: int, threads: int, lax: bool) -> list[str]:
+    cmd = ["flac", "--silent", f"-{level}"]
+    if threads:
+        cmd.append(f"--threads={threads}")
+    cmd.append(f"--blocksize={blocksize}")
+    if lax:
+        cmd.append("--lax")
+    return cmd
+
+
 def flac_encode_cmd(
     file: Path | str, out: Path | None, *, bps: int, sign: str, rate: int, channels: int,
     blocksize: int, level: int, threads: int = 0, lax: bool = True,
@@ -184,12 +194,7 @@ def flac_encode_cmd(
     non-subset streams (needed for the RF blocksize of 65535) and must be off
     for subset audio files.
     """
-    cmd = ["flac", "--silent", f"-{level}"]
-    if threads:
-        cmd.append(f"--threads={threads}")
-    cmd.append(f"--blocksize={blocksize}")
-    if lax:
-        cmd.append("--lax")
+    cmd = _encode_options(level=level, blocksize=blocksize, threads=threads, lax=lax)
     cmd += [
         f"--sample-rate={rate}", f"--channels={channels}", f"--bps={bps}",
         f"--sign={sign}", f"--endian={ENDIAN}",
@@ -200,6 +205,14 @@ def flac_encode_cmd(
     else:
         cmd += [str(file), "-o", str(out)]
     return cmd
+
+
+def flac_encode_wav_cmd(
+    file: Path, out: Path, *, blocksize: int, level: int, threads: int = 0, lax: bool = True
+) -> list[str]:
+    """flac command line encoding a WAV/RF64 file, which describes its own format."""
+    cmd = _encode_options(level=level, blocksize=blocksize, threads=threads, lax=lax)
+    return [*cmd, "-f", str(file), "-o", str(out)]
 
 
 def flac_decode_raw_cmd(file: Path, *, sign: str = "signed") -> list[str]:

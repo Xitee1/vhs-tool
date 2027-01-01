@@ -574,7 +574,7 @@ def cmd_trim(args: argparse.Namespace) -> int:
     if wav_files:
         listing = "\n".join(f"  {f}" for f in wav_files)
         raise ToolError(
-            "rf-trim cannot trim WAV files — convert them to FLAC first; "
+            "rf-trim cannot trim WAV files — run vhs-tool rf-compress on them first; "
             f"no file was modified:\n{listing}"
         )
     stale = [p for f in trim_files for p in work_paths(f) if p.exists()]
